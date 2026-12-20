@@ -72,8 +72,8 @@ OnBroadcastStartCallback = Callable[[QueuedBroadcast, list[Subscriber]], Awaitab
 
 @dataclass(frozen=True)
 class MessageBroadcastingConfig:
-    batch_size = 200  # each batch should take around 10-20 sec to complete
-    messages_per_second_limit = 20  # telegram rate limit is around 30 msg/sec, but we play safe
+    batch_size: int = 200  # each batch should take around 10-20 sec to complete
+    messages_per_second_limit: int = 20  # telegram rate limit is around 30 msg/sec, but we play safe
     message_send_retries: int = 10
 
     constant_backoff_sec: float | None = 1.0
