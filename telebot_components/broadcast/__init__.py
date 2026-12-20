@@ -22,7 +22,7 @@ from telebot_components.broadcast.message_senders import (
 )
 from telebot_components.broadcast.subscriber import Subscriber
 from telebot_components.redis_utils.interface import RedisInterface
-from telebot_components.stores.generic import KeyDictStore, KeySetStore, KeyValueStore
+from telebot_components.stores.generic import KeyDictStore, KeyListStore, KeySetStore, KeyValueStore
 from telebot_components.utils import AsyncFunctionT
 
 prevent_shutdown_on_consuming_queue = PreventShutdown("consuming broadcast queue")
@@ -90,6 +90,7 @@ class BroadcastHandler(Generic[CustomMessageSenderContextT]):
         broadcasting_config: MessageBroadcastingConfig = MessageBroadcastingConfig(),
         sender_custom_context: CustomMessageSenderContextT | None = None,
         deletable_broadcasts: bool = False,
+        save_errors: bool = False,
     ):
         self.topic_priority_key = topic_priority_key
         self.is_broadcasting = False
@@ -122,6 +123,7 @@ class BroadcastHandler(Generic[CustomMessageSenderContextT]):
             dumper=lambda qb: qb.dump(),
             loader=QueuedBroadcast.load,
         )
+
         self.deletable_broadcasts = deletable_broadcasts
         self.last_sent_msgs_store = KeyValueStore[list[int]](
             name="last-sent-msgs",
@@ -129,6 +131,15 @@ class BroadcastHandler(Generic[CustomMessageSenderContextT]):
             redis=redis,
             expiration_time=datetime.timedelta(days=3),
         )
+
+        self._save_errors = save_errors
+        self.subscriber_error_store = KeyListStore[str](
+            name="broadcast-errors",
+            prefix=bot_prefix,
+            redis=redis,
+            expiration_time=None,
+        )
+
         self.logger = logging.getLogger(__name__ + f"[{bot_prefix}]")
         self._broadcasting_config = broadcasting_config
         self._sender_custom_ctx = sender_custom_context
@@ -328,7 +339,7 @@ class BroadcastHandler(Generic[CustomMessageSenderContextT]):
                 broadcast: QueuedBroadcast[CustomMessageSenderContextT],
                 subscriber: Subscriber,
                 predelay: float,
-            ) -> bool:
+            ) -> str | None:
                 await asyncio.sleep(predelay)
                 for i_retry in range(self._broadcasting_config.message_send_retries):
                     try:
@@ -349,7 +360,11 @@ class BroadcastHandler(Generic[CustomMessageSenderContextT]):
                         if self.deletable_broadcasts and result is not None and result.sent_message_ids is not None:
                             await self.last_sent_msgs_store.save(subscriber["user_id"], result.sent_message_ids)
 
-                        return result.success if result is not None else True
+                        if result is not None:
+                            return None if result.success else "Message sender failed"
+                        else:
+                            return None
+
                     except telegram_api.ApiHTTPException as exc:
                         if exc.response.status == 429:
                             self.logger.info(f"Rate limiting error received from Telegram: {exc!r}")
@@ -366,12 +381,12 @@ class BroadcastHandler(Generic[CustomMessageSenderContextT]):
                                 await asyncio.sleep(exc.error_parameters.retry_after)
                         else:
                             self.logger.info(f"HTTP error received from Telegram: {exc!r}")
-                            return False
-                    except Exception:
+                            return f"Telegram API error: {exc!r}"
+                    except Exception as e:
                         self.logger.exception(f"Unexpected error sending message to {subscriber = }")
-                        return False
+                        return f"Unexpected error: {e!r}"
                 self.logger.error("All retry attempts exhausted :(")
-                return False
+                return f"Did not succeed after {self._broadcasting_config.message_send_retries} attempts"
 
             coroutines = [
                 _send_broadcasted_message(
@@ -381,9 +396,14 @@ class BroadcastHandler(Generic[CustomMessageSenderContextT]):
                 )
                 for message_idx, (broadcast, subscriber) in enumerate(batch)
             ]
-            success_flags = await asyncio.gather(*coroutines)
+            error_messages = await asyncio.gather(*coroutines)
 
             self.logger.info(
-                f"Batch sent: {sum(success_flags)} / {len(batch)} messages are successful; "
+                f"Batch sent: {sum(msg is None for msg in error_messages)} / {len(batch)} messages are successful; "
                 + f"took {time.time() - start_time:.3f} sec"
             )
+
+            if self._save_errors:
+                for (broadcast, subscriber), error_message in zip(batch, error_messages):
+                    if error_message is not None:
+                        await self.subscriber_error_store.push(subscriber["user_id"], error_message)
