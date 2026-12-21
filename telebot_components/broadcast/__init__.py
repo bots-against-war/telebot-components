@@ -406,4 +406,7 @@ class BroadcastHandler(Generic[CustomMessageSenderContextT]):
             if self._save_errors:
                 for (broadcast, subscriber), error_message in zip(batch, error_messages):
                     if error_message is not None:
-                        await self.subscriber_error_store.push(subscriber["user_id"], error_message)
+                        try:
+                            await self.subscriber_error_store.push(subscriber["user_id"], error_message)
+                        except Exception as e:
+                            self.logger.exception(f"Unexpected error saving subscriber errors: {e!r}")
