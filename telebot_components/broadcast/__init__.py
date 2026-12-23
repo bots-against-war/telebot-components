@@ -258,8 +258,8 @@ class BroadcastHandler(Generic[CustomMessageSenderContextT]):
                     f"Starting broadcast on topic {qb.topic} to {len(subscribers)} subscribers with sender {qb.sender}; "
                     + f"was scheduled {time.time() - qb.start_time:3f} sec ago"
                 )
-                await self.current_broadcast_by_topic_store.save(qb.topic, qb)
                 await self.current_pending_subscribers_by_topic_store.add_multiple(qb.topic, subscribers)
+                await self.current_broadcast_by_topic_store.save(qb.topic, qb)
                 if on_broadcast_start is not None:
                     try:
                         await on_broadcast_start(qb, subscribers)
